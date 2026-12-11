@@ -88,12 +88,33 @@ function isSubjectFull(session) {
   });
 }
 
+// ጥቅሎች (packages)፦ ከ "የማይቆረጥ" ሌላ ሁሉ ዋጋቸው የተወሰነ ነው (ምርጫው ብዛት ዋጋውን አይቀይርም)
+const PACKAGES = {
+  weekly: { label: "ሳምንታዊ", price: 100 },
+  monthly: { label: "ወርሃዊ", price: 200 },
+  three_month: { label: "የ 3 ወር", price: 300 },
+  six_month: { label: "የ 6 ወር", price: 500 },
+  unlimited: { label: "የማይቆረጥ" },
+};
+
+function packageLabel(session) {
+  const p = session && PACKAGES[session.package];
+  return p ? p.label : "የማይቆረጥ";
+}
+
+function packageKeyboard() {
+  return {
+    inline_keyboard: Object.keys(PACKAGES).map((k) => [{ text: PACKAGES[k].label, callback_data: `pkg:${k}` }]),
+  };
+}
+
 function computePrice(gradesCount, totalUnits, subject, session) {
-  if (subject === "all") {
-    // ሁሉም subject (4) + የመረጠው grade ሁሉም unit
-    const ALL_SUBJECTS_PRICE = { 1: 400, 2: 500, 3: 580, 4: 800 };
-    return ALL_SUBJECTS_PRICE[gradesCount] || 400;
+  // ሳምንታዊ / ወርሃዊ / የ 3 ወር / የ 6 ወር፦ የተወሰነ ዋጋ (grade, subject, unit ብዛት አይለውጠውም)
+  if (session && PACKAGES[session.package] && PACKAGES[session.package].price) {
+    return PACKAGES[session.package].price;
   }
+  // የማይቆረጥ፦ ሁሉም subject (4) + የፈለገው grade ሁሉም unit
+  if (subject === "all") return 300;
   if (subject === "mathematics" && session && isSubjectFull(session)) return 200;
   if (subject === "chemistry" && session && isSubjectFull(session)) return 200;
   if (subject === "history" && session && isSubjectFull(session)) return 200;
@@ -380,9 +401,9 @@ async function dbPut(path, body) {
 
 // ድረገጹ የሚጠቀምበት የ subject → Firebase አድራሻ
 const SUBJECT_DB = {
-  mathematics: { db: "https://mathematics-quiz-6884e-default-rtdb.firebaseio.com", path: "requests_math_allgrades" },
   physics:     { db: "https://physics-quiz-d8ff6-default-rtdb.firebaseio.com", path: "requests_physics_allgrades" },
-  // ከታች ያሉት አምስቱ subject በድረገጹ admin login (email/password) ይጠይቃሉ
+  // ከታች ያሉት ስድስቱ subject በድረገጹ admin login (email/password) ይጠይቃሉ
+  mathematics: { db: "https://mathematics-quiz-6884e-default-rtdb.firebaseio.com", path: "requests_math_allgrades", apiKey: "AIzaSyDaMR7PcN3f49gbA-VZ17VTcRLPaIpK7vk" },
   biology:     { db: "https://biology-quiz-f4100-default-rtdb.firebaseio.com", path: "requests_bio_allgrades", apiKey: "AIzaSyAifBDlDx7MpAbnUh0jYPUd8fnyO4A_Vv4" },
   chemistry:   { db: "https://mathe-quiz-437d1-default-rtdb.firebaseio.com", path: "requests_chem_allgrades_reset_g12u2", apiKey: "AIzaSyDrYKG1FRr8A4uW5JKwgnB3DvjCXyLL8Z0" },
   economics:   { db: "https://economics---quiz-default-rtdb.firebaseio.com", path: "requests_economics_allgrades", apiKey: "AIzaSyBg3GMbP2zTLMkCi5xUXIF4fzJn0Sga1BY" },
@@ -649,8 +670,30 @@ module.exports = async function handler(req, res) {
       }
       await answerCallbackQuery(cq.id, "እሺ 🙏");
       await notifyAdmin(`📩 <b>${fullName || "ስም የለም"}</b> (${username}) ምዝገባ ጀምሯል።\nChat ID: <code>${chatId}</code>`);
-      session = { step: "track", grades: [], unitsByGrade: {} };
+      session = { step: "package", grades: [], unitsByGrade: {} };
       await saveSession(chatId, session);
+      await sendMessage(
+        chatId,
+        `📦 <b>የሚፈልጉትን ጥቅል (package) ይምረጡ?</b>\n\n` +
+          `⚠️ <b>ማስጠንቀቂያ፦</b> ለ <b>ሳምንታዊ፣ ወርሃዊ፣ የ 3 ወር እና የ 6 ወር</b> ጥቅሎች የፈለጉትን unit, grade, subject ብዛት ቢመርጡ ዋጋው አይቀየርም።`,
+        { reply_markup: packageKeyboard() }
+      );
+      res.status(200).send("ok");
+      return;
+    }
+
+    if (data.startsWith("pkg:")) {
+      const pk = data.split(":")[1];
+      if (!PACKAGES[pk]) {
+        await answerCallbackQuery(cq.id, "🙏", true);
+        res.status(200).send("ok");
+        return;
+      }
+      session.package = pk;
+      session.step = "track";
+      await saveSession(chatId, session);
+      await answerCallbackQuery(cq.id, "እሺ 🙏");
+      await editMarkup(chatId, cq.message.message_id, { inline_keyboard: [[{ text: `✅ ${PACKAGES[pk].label}`, callback_data: "noop" }]] });
       await sendMessage(chatId, "የትምህርት አይነት ምንድነው?", { reply_markup: trackKeyboard() });
       res.status(200).send("ok");
       return;
@@ -925,6 +968,7 @@ module.exports = async function handler(req, res) {
         phone: session.phoneNumber || "",
         track: session.track || "",
         subject: session.subject || "",
+        package: session.package || "unlimited",
         grades: t.grades,
         unitsByGrade: t.unitsByGrade,
         price: t.price,
@@ -1010,7 +1054,7 @@ module.exports = async function handler(req, res) {
         await tg("sendPhoto", {
           chat_id: ADMIN_CHAT_ID,
           photo: fileId,
-          caption: `🧾 <b>ደረሰኝ/Screenshot ደርሷል</b>\nከ: ${fullName || "ስም የለም"} (${username})\nChat ID: <code>${studentChatId}</code>\nApp First name: ${session.firstName || "-"}\nApp Last name: ${session.lastName || "-"}\nApp Phone: ${session.phoneNumber || "-"}\nSubject: ${session.subject || "-"} | ${t.price} ብር${msg.caption ? `\n\n${msg.caption}` : ""}${verdict}`.slice(0, 1020),
+          caption: `🧾 <b>ደረሰኝ/Screenshot ደርሷል</b>\nከ: ${fullName || "ስም የለም"} (${username})\nChat ID: <code>${studentChatId}</code>\nApp First name: ${session.firstName || "-"}\nApp Last name: ${session.lastName || "-"}\nApp Phone: ${session.phoneNumber || "-"}\nPackage: ${packageLabel(session)}\nSubject: ${session.subject || "-"} | ${t.price} ብር${msg.caption ? `\n\n${msg.caption}` : ""}${verdict}`.slice(0, 1020),
           parse_mode: "HTML",
           ...(autoDone ? {} : autoRejected
             ? (rejectReasons.includes("duplicate") ? {} : { reply_markup: { inline_keyboard: [[
@@ -1136,7 +1180,7 @@ module.exports = async function handler(req, res) {
       await notifyAdmin(
         `🧾 <b>የምዝገባ ማጠቃለያ</b>\nከ: ${fullName || "ስም የለም"} (${username})\nChat ID: <code>${studentChatId}</code>\n` +
         `App First name: ${session.firstName}\nApp Last name: ${session.lastName}\nApp Phone: ${session.phoneNumber}\n` +
-        `Track: ${session.track}\nSubject: ${subjLabel}\nGrades & Units:\n${unitsSummary}አጠቃላይ Units: ${totalUnits}\nየሚከፈል ዋጋ: <b>${price} ብር</b>`
+        `Package: <b>${packageLabel(session)}</b>\nTrack: ${session.track}\nSubject: ${subjLabel}\nGrades & Units:\n${unitsSummary}አጠቃላይ Units: ${totalUnits}\nየሚከፈል ዋጋ: <b>${price} ብር</b>`
       );
       await sendFinalInstructions(studentChatId, session);
       res.status(200).send("ok");
